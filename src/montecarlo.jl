@@ -141,6 +141,12 @@ function runsim_base(model::Model, draws::DataFrame; save_rvs::Bool=true)
         mcres[:SLRModel_SLR] = copy(inst[:SLRModel, :SLR])
         mcres[:Utility_world_disc_utility] = inst[:Utility, :world_disc_utility]
 
+        ## FEIL ADDITION ##
+        # Country-level consumption (needed to compute Amazon country damages)
+        mcres[:Consumption_postdamage_conspc] = copy(inst[:Consumption, :conspc])
+        mcres[:Consumption_baseline_conspc]   = copy(inst[:Consumption, :baseline_consumption_percap_percountry])
+        mcres[:Utility_pop]                   = copy(inst[:Utility, :pop])
+
         if save_rvs
             for jj in 2:ncol(draws)
                 mcres[Symbol(names(draws)[jj])] = draws[ii, jj]
@@ -275,8 +281,14 @@ function runsim(model::Model, draws::DataFrame, ism_used::Bool, omh_used::Bool, 
 
         # Amazon
 
+        # montecarlo.jl, in runsim(), section "# Amazon" (around line 284)
         if amazon_calib != "none"
             update_param!(inst, :AmazonDieback_uniforms, rand(Uniform(0, 1), dim_count(model, :time)))
+            # NEW: one uniform per gridcell and year, redrawn in every Monte Carlo run
+            update_param!(inst, :AmazonDieback_uniforms_grid,
+                          rand(Uniform(0, 1), dim_count(model, :time), dim_count(model, :gridcell)))
+            # NEW: one threshold for I_AMAZ per Monte Carlo run
+            update_param!(inst, :AmazonDieback_uniform_AMAZ, rand(Uniform(0, 1)))
         end
 
         # WAIS
@@ -288,9 +300,17 @@ function runsim(model::Model, draws::DataFrame, ism_used::Bool, omh_used::Bool, 
         run(inst)
 
         mcres = Dict{Symbol, Any}()
-        mcres[:TemperatureModel_T_AT] = copy(inst[:TemperatureModel, :T_AT])
-        mcres[:SLRModel_SLR] = copy(inst[:SLRModel, :SLR])
-        mcres[:Utility_world_disc_utility] = inst[:Utility, :world_disc_utility]
+        # mcres[:TemperatureModel_T_AT] = copy(inst[:TemperatureModel, :T_AT]) # atmospheric temperature
+        # mcres[:SLRModel_SLR] = copy(inst[:SLRModel, :SLR]) # sea level rise
+        mcres[:Utility_world_disc_utility] = inst[:Utility, :world_disc_utility] # discounted global utility
+
+        ## FEIL EDIT ##
+        mcres[:TotalDamages_market_damages_percap_peryear] = copy(inst[:TotalDamages, :market_damages_percap_peryear]) # market damages per capita, per year, per country
+        mcres[:TotalDamages_total_damages_peryear]         = copy(inst[:TotalDamages, :total_damages_peryear]) # total damages per year, per country
+        mcres[:Utility_pop]                                = copy(inst[:Utility, :pop]) # population per country
+
+        # mcres[:AmazonDieback_CO2_AMAZ]                     = copy(inst[:AmazonDieback, :CO2_AMAZ]) # Amazon CO2 released per year (GtCO2)
+
 
         if save_rvs
             for jj in 2:ncol(draws)
@@ -327,12 +347,3 @@ function simdataframe(model::Model, results::Vector{Dict{Symbol, Any}}, comp::Sy
     end
     df
 end
-
-# function myupdate_param!(inst, unique_name::Symbol, value)
-#     if has_parameter(inst.md, unique_name)
-#         update_param!(inst, unique_name, value)
-#     else
-#         parts = split(String(unique_name), "_")
-#         set_param!(inst, Symbol(parts[1]), Symbol(join(parts[2:end], "_")), unique_name, value)
-#     end
-# end

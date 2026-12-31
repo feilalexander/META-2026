@@ -10,6 +10,7 @@ function test_model()
     set_dimension!(m, :country, countries)
     set_dimension!(m, :region, unique(gdps_ssp.REGION_SHORT))
     set_dimension!(m, :monsoonsteps, 35)
+    set_dimension!(m, :gridcell, 416) # Amazon gridcells in data/amazon_risk_maps
 
     return m
 end

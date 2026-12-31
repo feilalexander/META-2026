@@ -1,3 +1,4 @@
+using Random
 import Mimi.has_parameter
 
 function myupdate_param!(model, comp, param, value)
@@ -95,6 +96,13 @@ function preset_fill_tp(model::Model, benchmark::DataFrame, rr::Int64)
     for cc in 1:length(bindrawcomps)
         myupdate_param!(model, bindrawcomps[cc], :uniforms, 1 .- collect(benchmark[rr, bindrawstarts[cc]:bindrawends[cc]]))
     end
+
+    # Amazon gridcells: draw new random numbers U_i(t) and U_AMAZ for every SCC run, because the
+    # benchmark file has none. The seed is the run number rr, so run rr uses the same draws
+    # in every scenario and Amazon option.
+    rng = MersenneTwister(rr)
+    myupdate_param!(model, :AmazonDieback, :uniforms_grid, rand(rng, dim_count(model, :time), dim_count(model, :gridcell)))
+    myupdate_param!(model, :AmazonDieback, :uniform_AMAZ, rand(rng))
 
     raindrawstart = findfirst(names(benchmark) .== "2010 / Day")
     raindrawend = bindrawstarts[4] - 1

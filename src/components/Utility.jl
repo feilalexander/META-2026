@@ -14,6 +14,8 @@ include("../lib/gdppc.jl")
     utility_sum = Variable(index=[time]) # sum of utility across countries
     world_disc_utility = Variable(index=[time]) # world discounted utility
     equiv_conspc = Variable(index=[time]) # equivalent world consumption per capita
+    # loss factor for Amazon ecosystem services, D_ESS,c(t). It is 1 without a loss.
+    services_factor = Variable(index=[time, country])
 
     # Parameters
 
@@ -27,6 +29,8 @@ include("../lib/gdppc.jl")
 
     conspc = Parameter(index=[time, country], unit="2010 USD PPP") # national consumption per capita
     lossfactor = Parameter(index=[time, country]) # non-market loss factor
+    # loss of Amazon ecosystem services L_c(t), from AmazonServices.jl. 0 when switched off.
+    services_loss = Parameter(index=[time, country], unit="2010 USD")
 
     function run_timestep(pp, vv, dd, tt)
         # Determine populations
@@ -79,10 +83,20 @@ include("../lib/gdppc.jl")
             if pp.conspc[tt, cc] == 0
 
                vv.utility[tt, cc] = 0
+               vv.services_factor[tt, cc] = 1
 
             else
 
-               vv.utility[tt, cc] = (1 / (1 - pp.EMUC) * (max(pp.conspc[tt, cc], 1) * pp.lossfactor[tt, cc]) ^ (1 - pp.EMUC)) * vv.pop[tt, cc]
+               # D_ESS,c(t) = 1 - L_c(t) / (C_c(t) * N_c(t)), multiplied into consumption.
+               # The loss can never push consumption per capita below 1 USD, the floor that META
+               # already uses here. Without this, a loss above total consumption would stop the run.
+               conspc = max(pp.conspc[tt, cc], 1)
+               if pp.services_loss[tt, cc] > 0
+                   vv.services_factor[tt, cc] = max(1 - pp.services_loss[tt, cc] / (conspc * vv.pop[tt, cc]), 1 / conspc)
+               else
+                   vv.services_factor[tt, cc] = 1
+               end
+               vv.utility[tt, cc] = (1 / (1 - pp.EMUC) * (conspc * vv.services_factor[tt, cc] * pp.lossfactor[tt, cc]) ^ (1 - pp.EMUC)) * vv.pop[tt, cc]
             end
 
             vv.utility_sum[tt] += vv.utility[tt, cc]
@@ -113,6 +127,8 @@ function addUtility(model, ssp)
 
     utility[:lossfactor] = reshape(ones(dim_count(model, :time) * dim_count(model, :country)),
                                    dim_count(model, :time), dim_count(model, :country))
+    # no loss unless AmazonServices.jl is connected in MimiMETA.jl
+    utility[:services_loss] = zeros(dim_count(model, :time), dim_count(model, :country))
 
     utility
 

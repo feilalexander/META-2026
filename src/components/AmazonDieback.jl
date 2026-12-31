@@ -1,18 +1,23 @@
 @defcomp AmazonDieback begin
+    gridcell = Index()
+
     # Variables
     p_AMAZ = Variable(index=[time])
     I_AMAZ = Variable{Bool}(index=[time])
     CO2_AMAZ = Variable(index=[time], unit="GtCO2")
     cum_CO2_AMAZ = Variable(index=[time], unit="GtCO2")
     tipping_share = Variable(index=[time])
+    tipping_year = Variable(index=[gridcell], unit="year")
+
 
     # Parameters
     T_AT = Parameter(index=[time], unit="degC")
     probmult = Parameter(index=[time])
     #Updated Parameters
     use_amazon_gridcells = Parameter{Bool}()
-    AMAZ_deforestation = Parameter{Bool}()
-    AMAZ_scenario = Parameter{String}()
+    hazard = Parameter(index=[time, gridcell])        
+    uniforms_grid = Parameter(index=[time, gridcell]) 
+    uniform_AMAZ = Parameter()                        
 
     uniforms = Parameter(index=[time])
     b_AMAZ = Parameter(unit="1/degC")
@@ -20,21 +25,31 @@
     Delta_AMAZ = Parameter(unit="year")
 
     function run_timestep(pp, vv, dd, tt)
-        # Calculate probability of triggering
+        if pp.use_amazon_gridcells
+            if is_first(tt)
+                for gg in dd.gridcell
+                    vv.tipping_year[gg] = Inf # every run starts with no gridcell tipped
+                end
+            end
+
+            for gg in dd.gridcell
+                # only gridcells that have not tipped yet can tip, so t_i stays fixed
+                if vv.tipping_year[gg] == Inf && pp.uniforms_grid[tt, gg] < min(pp.hazard[tt, gg] * pp.probmult[tt], 1)
+                    vv.tipping_year[gg] = gettime(tt)
+                end
+            end
+
+            # S_tip(t): share of gridcells that are releasing carbon this year
+            vv.tipping_share[tt] = extract_tipping_share(vv.tipping_year, gettime(tt), pp.Delta_AMAZ)
+        end
         
         ## Determine if Amazon dieback is triggered
         if is_first(tt) #if its the first one
             if pp.use_amazon_gridcells #if we are using the gridcell data
-                if gettime(tt) <= 2150 #if we are not past the end of the gridcell data
-                    tipping_years = extract_tipping_years(pp.AMAZ_scenario, pp.probmult[tt], pp.AMAZ_deforestation) 
-                    vv.tipping_share[tt] = extract_tipping_share(tipping_years, gettime(tt)) #get the tipping share for the current year
-                else #else the tipping share is 0. 
-                    vv.tipping_share[tt] = 0.0
-                end
                 vv.CO2_AMAZ[tt] = vv.tipping_share[tt] * pp.max_CO2_AMAZ / pp.Delta_AMAZ
                 vv.cum_CO2_AMAZ[tt] = vv.CO2_AMAZ[tt]
-                vv.p_AMAZ[tt] = vv.cum_CO2_AMAZ[tt] / pp.max_CO2_AMAZ #the probability of tipping is updated based on cummulative emmissions
-                vv.I_AMAZ[tt] = (pp.uniforms[tt] < vv.p_AMAZ[tt])
+                vv.p_AMAZ[tt] = vv.cum_CO2_AMAZ[tt] / pp.max_CO2_AMAZ
+                vv.I_AMAZ[tt] = pp.uniform_AMAZ < vv.p_AMAZ[tt]
             else
                 vv.p_AMAZ[tt] = min((1 - exp(-pp.b_AMAZ * max(0, pp.T_AT[tt]-1)))*pp.probmult[tt], 1)
                 vv.I_AMAZ[tt] = pp.uniforms[tt] < vv.p_AMAZ[tt] #calculate whether tipping has been triggered
@@ -45,17 +60,10 @@
         else #if its not the first timestep
             # Calculate CO2 release
             if pp.use_amazon_gridcells #if we use the gridcells
-                if gettime(tt) < 2150 #if we are not past the end of the gridcell data
-                    tipping_years = extract_tipping_years(pp.AMAZ_scenario, pp.probmult[tt], pp.AMAZ_deforestation)
-                    vv.tipping_share[tt] = extract_tipping_share(tipping_years, gettime(tt))
-                else
-                    vv.tipping_share[tt] = 0.0
-                end
-                
                 vv.CO2_AMAZ[tt] = vv.tipping_share[tt] * pp.max_CO2_AMAZ / pp.Delta_AMAZ
                 vv.cum_CO2_AMAZ[tt] = vv.cum_CO2_AMAZ[tt-1] + vv.CO2_AMAZ[tt]
                 vv.p_AMAZ[tt] = vv.cum_CO2_AMAZ[tt] / pp.max_CO2_AMAZ
-                vv.I_AMAZ[tt] = vv.I_AMAZ[tt-1] || (pp.uniforms[tt] < vv.p_AMAZ[tt])
+                vv.I_AMAZ[tt] = vv.I_AMAZ[tt-1] || (pp.uniform_AMAZ < vv.p_AMAZ[tt])
             else
                 vv.p_AMAZ[tt] = min((1 - exp(-pp.b_AMAZ * max(0, pp.T_AT[tt]-1)))*pp.probmult[tt], 1)
                 vv.I_AMAZ[tt] = vv.I_AMAZ[tt-1] || (pp.uniforms[tt] < vv.p_AMAZ[tt])
@@ -79,58 +87,60 @@ function addAmazonDieback(model, calibration; use_amazon_gridcells=false, AMAZ_d
     amazon[:Delta_AMAZ] = params[params.Calibration .== calibration, "Delta_AMAZ"][1]
 
     ssp_to_scenario = Dict("SSP2" => "245", "SSP3" => "370", "SSP5" => "585")
-    if ssp ∉ keys(ssp_to_scenario)
+    if use_amazon_gridcells && ssp ∉ keys(ssp_to_scenario)
         throw(ArgumentError("No Amazon gridcell data for SSP: $ssp. Available: SSP2, SSP3, SSP5"))
     end
-    amazon[:AMAZ_scenario] = ssp_to_scenario[ssp]
 
     amazon[:probmult] = ones(dim_count(model, :time))
     amazon[:use_amazon_gridcells] = use_amazon_gridcells
-    amazon[:AMAZ_deforestation] = AMAZ_deforestation
+
+    n_time = dim_count(model, :time)
+    n_gridcells = dim_count(model, :gridcell)
+    if use_amazon_gridcells
+        amazon[:hazard] = compute_hazard(ssp_to_scenario[ssp], AMAZ_deforestation, dim_keys(model, :time))
+    else
+        amazon[:hazard] = zeros(n_time, n_gridcells) # not used by the default META Amazon
+    end
+    amazon[:uniforms_grid] = rand(n_time, n_gridcells)
+    amazon[:uniform_AMAZ] = rand()
+
 
     amazon
 end
 
-##region my functions
-function extract_tipping_years(scenario::String = "245", probmult = 1.0, deforestation::Bool = false)
+function compute_hazard(scenario::String, deforestation::Bool, model_years)
     csv_path = deforestation ? "../data/amazon_risk_maps/AMAZ_grid_risk_deforestation.csv" : "../data/amazon_risk_maps/AMAZ_grid_risk_no_deforestation.csv"
-    years = 2030:2099
-
-    # Load full CSV once
     df = CSV.read(csv_path, DataFrame)
-    n_gridcells = nrow(df)
 
-    # Initialize tipping years array with 9999 (never tipped)
-    tipping_years = fill(9999, n_gridcells)
-    untipped = collect(1:n_gridcells)
+    hazard = zeros(length(model_years), nrow(df))
+    P_before = zeros(nrow(df)) # P_i(t-1), starts with P_i(2029) = 0
 
-    for year in years
-        isempty(untipped) && break
+    for year in 2030:2099
+        p_tip = df[!, "risk_map_1deg_ssp$(scenario)_decade$(year)_mean"]
+        P = max.(P_before, p_tip) # running maximum
 
-        col_name = "risk_map_1deg_ssp$(scenario)_decade$(year)_mean"
-        risk_data = df[!, col_name]
-
-        for gridcell in untipped
-            if risk_data[gridcell] * probmult >= 0.5
-                tipping_years[gridcell] = year
+        tt = findfirst(==(year), model_years)
+        for gridcell in 1:nrow(df)
+            if P_before[gridcell] == 1
+                hazard[tt, gridcell] = 1.0
+            else
+                hazard[tt, gridcell] = (P[gridcell] - P_before[gridcell]) / (1 - P_before[gridcell])
             end
         end
 
-        filter!(g -> tipping_years[g] == 9999, untipped)
+        P_before = P
     end
 
-    return tipping_years
+    return hazard
 end
-
-function extract_tipping_share(tipping_years, year::Int)
+function extract_tipping_share(tipping_years, year::Int, Delta)
     tipping_cells_counter = 0
     
     for i in 1:length(tipping_years)
-        if tipping_years[i] <= year && tipping_years[i] >= (year - 50)
+        if tipping_years[i] <= year && tipping_years[i] > (year - Delta)
             tipping_cells_counter +=1
         end
     end
     return tipping_cells_counter/length(tipping_years)
 end
 
-##endregion 

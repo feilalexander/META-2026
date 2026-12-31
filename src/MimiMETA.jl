@@ -11,6 +11,7 @@ include("../src/components/PostTemperature.jl")
 include("../src/components/PCF.jl")
 include("../src/components/OMH.jl")
 include("../src/components/AmazonDieback.jl")
+include("../src/components/AmazonServices.jl") # the new component
 include("../src/components/GIS.jl")
 include("../src/components/WAIS.jl")
 include("../src/components/SLR.jl")
@@ -89,7 +90,9 @@ function base_model(; rcp="CP-Base", ssp="SSP2", co2="Expectation", ch4="default
     model
 end
 
-function full_model(; rcp="RCP4.5", ssp="SSP2", co2="Expectation", ch4="default", warming="Best fit multi-model mean", tdamage="pointestimate", slrdamage="mode", saf="Distribution mean", interaction=true, pcf="Fit of Hope and Schaefer (2016)", omh="Whiteman et al. beta 20 years", amaz="Cai et al. central value", gis="Nordhaus central value", wais="Value", ism="Value", amoc="IPSL", nonmarketdamage=false)
+# new option amazon_services at the end of the line: false (default) = no loss of ecosystem
+# services, true = the loss lowers utility.
+function full_model(; rcp="RCP4.5", ssp="SSP2", co2="Expectation", ch4="default", warming="Best fit multi-model mean", tdamage="pointestimate", slrdamage="mode", saf="Distribution mean", interaction=true, pcf="Fit of Hope and Schaefer (2016)", omh="Whiteman et al. beta 20 years", amaz="Cai et al. central value", gis="Nordhaus central value", wais="Value", ism="Value", amoc="IPSL", nonmarketdamage=false, use_amazon_gridcells=false, AMAZ_deforestation=false, amazon_services=false)
     model = base_model(rcp=rcp, ssp=ssp, co2=co2, ch4=ch4, warming=warming, tdamage=tdamage, slrdamage=slrdamage);
 
     if saf != false
@@ -118,7 +121,7 @@ function full_model(; rcp="RCP4.5", ssp="SSP2", co2="Expectation", ch4="default"
         connect_param!(model, :OMH=>:T_AT, :TemperatureModel=>:T_AT);
     end
     if amaz != false
-        amazmodel = addAmazonDieback(model, amaz, after=ifelse(interaction, :Interactions, :TemperatureModel));
+        amazmodel = addAmazonDieback(model, amaz, use_amazon_gridcells=use_amazon_gridcells, AMAZ_deforestation=AMAZ_deforestation, ssp=ssp, after=ifelse(interaction, :Interactions, :TemperatureModel));
 
         connect_param!(model, :CO2Model=>:co2_amazon, :AmazonDieback=>:CO2_AMAZ);
 
@@ -127,6 +130,17 @@ function full_model(; rcp="RCP4.5", ssp="SSP2", co2="Expectation", ch4="default"
         if interaction != false
             amazmodel[:probmult] = interact[:f_AMAZ];
         end
+    end
+    # connect the loss of ecosystem services: AmazonDieback -> AmazonServices -> Utility.
+    # Keep nonmarketdamage=false in these runs, so that META's own non-market damages stay off.
+    if amazon_services
+        if amaz == false
+            throw(ArgumentError("amazon_services needs the Amazon component (amaz)"))
+        end
+        services = addAmazonServices(model, amaz, before=:Utility)
+
+        connect_param!(model, :AmazonServices=>:cum_CO2_AMAZ, :AmazonDieback=>:cum_CO2_AMAZ)
+        connect_param!(model, :Utility=>:services_loss, :AmazonServices=>:loss)
     end
     if gis != false
         gismodel = addGISModel(model, gis, after=ifelse(interaction, :Interactions, :TemperatureModel));

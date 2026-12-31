@@ -242,6 +242,11 @@ function runsim(model::Model, draws::DataFrame, ism_used::Bool, omh_used::Bool, 
 
     progress = Progress(nrow(draws), 1)
 
+    # Damages and population are saved only for the five Amazon countries, to keep the files small.
+    # Their columns are in this order (1 = BRA, 2 = PER, 3 = COL, 4 = BOL, 5 = ECU).
+    amazon_isos = ["BRA", "PER", "COL", "BOL", "ECU"]
+    amazon_idx = [findfirst(==(iso), dim_keys(model, :country)) for iso in amazon_isos]
+
     results = Dict{Symbol, Any}[]
     for ii in 1:nrow(draws)
         for jj in 2:ncol(draws)
@@ -300,17 +305,25 @@ function runsim(model::Model, draws::DataFrame, ism_used::Bool, omh_used::Bool, 
         run(inst)
 
         mcres = Dict{Symbol, Any}()
-        # mcres[:TemperatureModel_T_AT] = copy(inst[:TemperatureModel, :T_AT]) # atmospheric temperature
+        mcres[:TemperatureModel_T_AT] = copy(inst[:TemperatureModel, :T_AT]) # atmospheric temperature
         # mcres[:SLRModel_SLR] = copy(inst[:SLRModel, :SLR]) # sea level rise
         mcres[:Utility_world_disc_utility] = inst[:Utility, :world_disc_utility] # discounted global utility
 
         ## FEIL EDIT ##
-        mcres[:TotalDamages_market_damages_percap_peryear] = copy(inst[:TotalDamages, :market_damages_percap_peryear]) # market damages per capita, per year, per country
-        mcres[:TotalDamages_total_damages_peryear]         = copy(inst[:TotalDamages, :total_damages_peryear]) # total damages per year, per country
-        mcres[:Utility_pop]                                = copy(inst[:Utility, :pop]) # population per country
+        mcres[:TotalDamages_market_damages_percap_peryear] = inst[:TotalDamages, :market_damages_percap_peryear][:, amazon_idx] # market damages per capita, per year, per Amazon country
+        mcres[:TotalDamages_total_damages_peryear]         = inst[:TotalDamages, :total_damages_peryear][:, amazon_idx] # total damages per year, per Amazon country
+        mcres[:Utility_pop]                                = inst[:Utility, :pop][:, amazon_idx] # population per Amazon country
 
-        # mcres[:AmazonDieback_CO2_AMAZ]                     = copy(inst[:AmazonDieback, :CO2_AMAZ]) # Amazon CO2 released per year (GtCO2)
+        if amazon_calib != "none" # the "No Amazon" runs have no AmazonDieback component
+            mcres[:AmazonDieback_CO2_AMAZ]                     = copy(inst[:AmazonDieback, :CO2_AMAZ]) # Amazon CO2 released per year (GtCO2)
+        end
 
+
+        # save the yearly loss of ecosystem services for the five Amazon countries.
+        # It is not part of TotalDamages, which only contains META's market damages.
+        if has_comp(model.md, :AmazonServices)
+            mcres[:AmazonServices_loss] = inst[:AmazonServices, :loss][:, amazon_idx]
+        end
 
         if save_rvs
             for jj in 2:ncol(draws)
